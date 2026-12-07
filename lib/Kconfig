@@ -290,6 +290,37 @@ menu "Linux Boot"
               "mediatek/mt6833-xiaomi-gold.dtb". Empty means FDTDIR
               entries cannot be used.
 
+        config BOOT_LINUX_NVDATA
+            bool "Pass nvdata's Wi-Fi and Bluetooth records to Linux"
+            default n
+            help
+              Say Y to read the Wi-Fi NVRAM and the Bluetooth address
+              from MediaTek's nvdata partition, read only, and put them
+              into the tree Linux boots with: mediatek,nvram-data and
+              local-mac-address on the Wi-Fi node, local-bd-address on
+              the Bluetooth node. Mainline drivers then need nothing from
+              userspace. See lib/boot/nvdata.c.
+
+        if BOOT_LINUX_NVDATA
+            config BOOT_LINUX_NVDATA_PARTITION
+                string "nvdata partition"
+                default "nvdata"
+
+            config BOOT_LINUX_NVDATA_WIFI_COMPATIBLE
+                string "Compatible of the Wi-Fi node"
+                default ""
+                help
+                  The node that gets the Wi-Fi NVRAM and MAC address.
+                  Empty leaves them out.
+
+            config BOOT_LINUX_NVDATA_BT_COMPATIBLE
+                string "Compatible of the Bluetooth node"
+                default ""
+                help
+                  The node that gets the Bluetooth address. Empty leaves
+                  it out.
+        endif
+
         config BOOT_LINUX_SCRATCH_ADDRESS
             hex "Scratch buffer address"
             help

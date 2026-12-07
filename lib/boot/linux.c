@@ -14,6 +14,8 @@
 //   tree      page aligned, the tree's size plus TREE_SLACK, filled in by
 //             linux_fixup()
 //   devinfo   one page
+//   nvdata    one page, with CONFIG_BOOT_LINUX_NVDATA: nvdata's Wi-Fi and
+//             Bluetooth records (lib/boot/nvdata.c)
 //
 // The kernel runs where it was loaded: arm64 Images may sit at any 2 MiB
 // boundary in RAM (flags bit 3), so nothing is copied before the jump. A
@@ -38,9 +40,13 @@
 //    /reserved-memory/devinfo, if the tree has that node, gets the page as
 //    its reg.
 //  - APPEND becomes /chosen/bootargs, the initrd /chosen/linux,initrd-*.
+//  - With CONFIG_BOOT_LINUX_NVDATA, nvdata's records go to the Wi-Fi and
+//    Bluetooth nodes (lib/boot/nvdata.c).
 //
-// /chosen/kaeru,linux-fixup records <memory kept resized added dropped>
-// and /chosen/kaeru,linux-devinfo the number of devinfo words. If LK's
+// /chosen/kaeru,linux-fixup records <memory kept resized added dropped>,
+// /chosen/kaeru,linux-devinfo the number of devinfo words and, with
+// CONFIG_BOOT_LINUX_NVDATA, /chosen/kaeru,linux-nvdata the NVDATA_* bits
+// of the records passed on. If LK's
 // tree is not usable the partition tree is used as it is, with memory 0;
 // if a change fails half way, with memory 0xffffffff.
 //
@@ -54,6 +60,7 @@
 
 #include <arch/cache.h>
 #include <lib/boot/linux.h>
+#include <lib/boot/nvdata.h>
 #include <lib/boot/target.h>
 #include <lib/common.h>
 #include <lib/crypto/sha256.h>
@@ -408,12 +415,17 @@ static int load_entry(struct loader* l, const struct extlinux_entry* e, int requ
     if (describe_fdt(img, l->log))
         return -1;
 
-    // Room for the tree to boot with, then the devinfo page.
+    // Room for the tree to boot with, then the devinfo and nvdata pages.
     img->tree = ROUNDUP(l->next, PAGE);
     img->tree_size = ROUNDUP(img->fdt_size + TREE_SLACK, PAGE);
     img->devinfo = img->tree + img->tree_size;
-    if (img->tree < l->next || img->devinfo < img->tree ||
-        DEVINFO_SIZE > l->limit - img->devinfo || img->devinfo > l->limit) {
+    img->end = img->devinfo + DEVINFO_SIZE;
+#ifdef CONFIG_BOOT_LINUX_NVDATA
+    img->nvdata = img->end;
+    img->end += NVDATA_SIZE;
+#endif
+    if (img->tree < l->next || img->devinfo < img->tree || img->end < img->devinfo ||
+        img->end > l->limit) {
         say(l->log, "no room for the tree after the files");
         return -1;
     }
@@ -529,6 +541,9 @@ int linux_load(const char* part, const char* name, uint32_t base, uint32_t size,
 
     if (load_entry(&l, e, require_image, img))
         goto out;
+#ifdef CONFIG_BOOT_LINUX_NVDATA
+    nvdata_load((void*)(uintptr_t)img->nvdata, log);
+#endif
 
     img->sum = linux_checksum(img);
     ret = 0;
@@ -559,6 +574,8 @@ uint32_t linux_checksum(const struct linux_image* img) {
     s = sum_range(s, img->kernel, img->kernel_size);
     if (img->initrd)
         s = sum_range(s, img->initrd, img->initrd_size);
+    if (img->nvdata)
+        s = sum_range(s, img->nvdata, NVDATA_SIZE);
     return sum_range(s, img->fdt, img->fdt_size);
 }
 
@@ -740,6 +757,9 @@ int linux_fixup(const struct linux_image* img, const void* lk_fdt, linux_log_t l
     const void* ours = (const void*)(uintptr_t)img->fdt;
     fdt32_t stat[5] = {0};
     fdt32_t devinfo = 0;
+#ifdef CONFIG_BOOT_LINUX_NVDATA
+    uint32_t nvdata = 0;
+#endif
     int chosen, err;
 
     if (fdt_open_into(ours, buf, (int)img->tree_size)) {
@@ -759,6 +779,13 @@ int linux_fixup(const struct linux_image* img, const void* lk_fdt, linux_log_t l
         devinfo = 0;
     }
 
+#ifdef CONFIG_BOOT_LINUX_NVDATA
+    // A record that does not fit is left out; Linux boots without it.
+    err = nvdata_fixup(buf, (const void*)(uintptr_t)img->nvdata, &nvdata);
+    if (err)
+        say(log, "nvdata: not put into the tree: %d", err);
+#endif
+
     chosen = fdt_path_offset(buf, "/chosen");
     if (chosen < 0)
         chosen = fdt_add_subnode(buf, 0, "chosen");
@@ -769,6 +796,10 @@ int linux_fixup(const struct linux_image* img, const void* lk_fdt, linux_log_t l
     err = fdt_setprop(buf, chosen, "kaeru,linux-fixup", stat, sizeof(stat));
     if (!err)
         err = fdt_setprop(buf, chosen, "kaeru,linux-devinfo", &devinfo, sizeof(devinfo));
+#ifdef CONFIG_BOOT_LINUX_NVDATA
+    if (!err)
+        err = fdt_setprop_u32(buf, chosen, "kaeru,linux-nvdata", nvdata);
+#endif
     if (!err && img->has_append)
         err = fdt_setprop_string(buf, chosen, "bootargs", img->append);
     if (!err && img->initrd) {

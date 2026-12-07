@@ -28,6 +28,8 @@ struct linux_image {
     uint32_t tree;         // Room for the tree to boot with
     uint32_t tree_size;
     uint32_t devinfo;      // One page for LK's devinfo words
+    uint32_t nvdata;       // nvdata's records (lib/boot/nvdata.c), 0 if not built
+    uint32_t end;          // End of all of the above in the region
     uint32_t sum;          // linux_checksum() right after loading
 };
 

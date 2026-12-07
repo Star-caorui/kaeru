@@ -266,7 +266,7 @@ void linux_boot_init(void) {
     // Put the files in RAM now: LK may turn the caches off before the
     // jump without writing them back.
     arch_clean_invalidate_cache_range(CONFIG_BOOT_LINUX_LOAD_ADDRESS,
-                                      img->devinfo + 0x1000 - CONFIG_BOOT_LINUX_LOAD_ADDRESS);
+                                      img->end - CONFIG_BOOT_LINUX_LOAD_ADDRESS);
     take_over_jump64(jump64);
     pending = img;
 }
