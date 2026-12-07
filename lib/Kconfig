@@ -302,6 +302,16 @@ menu "Linux Boot"
               trees are all loaded, and the one to boot picked when LK
               hands over. At most four pairs.
 
+        config BOOT_LINUX_ZSTD
+            bool "Boot EFI zboot kernels with a zstd payload"
+            default n
+            help
+              Say Y to unpack zstd compressed EFI zboot kernels
+              (CONFIG_KERNEL_ZSTD with CONFIG_EFI_ZBOOT, as Fedora builds
+              them), with Linux's own zstd decompressor (lib/zstd). It
+              needs a workspace of about 160 KiB, which it takes from the
+              load region below the compressed file.
+
         config BLS_SUPPORT
             bool "Read Boot Loader Specification entries"
             default n

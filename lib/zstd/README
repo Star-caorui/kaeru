@@ -1,0 +1,26 @@
+zstd decompression for kaeru, taken from Linux unchanged
+=======================================================
+
+What                From Linux 7.4-rc3+ (20eef29b7c84), unchanged
+common/, decompress/    lib/zstd/common, lib/zstd/decompress (zstd 1.5)
+include/linux/zstd*.h   include/linux/zstd.h, zstd_lib.h, zstd_errors.h
+include/linux/xxhash.h  include/linux/xxhash.h
+xxhash.c                lib/xxhash.c
+
+These are GPL-2.0+ OR BSD-3-Clause (zstd) and GPL-2.0 OR BSD-2-Clause
+(xxhash), as their headers say; kaeru takes them under the BSD terms.
+
+Ours:
+zstd.c          the decompression sources as one unit, as Linux's
+                lib/zstd/decompress_sources.h has it (without the module
+                glue), and include/lib/zstd.h's two functions
+compat/linux/   stand-ins for the few Linux headers the sources include:
+                types, unaligned access (packed structs, as Linux does it),
+                byte swapping, likely/unlikely, and no-op printk, WARN_ON
+                and module macros
+
+The sources call memcpy for unaligned data; kaeru's memcpy
+(lib/libc/string.c) copies byte at a time where Arm's routine would fault.
+
+To update, copy the same files from a newer Linux; only compat/ may need
+another stand-in.

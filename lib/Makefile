@@ -30,10 +30,18 @@ lib-$(CONFIG_BOOT_LINUX_SUPPORT) += boot/linux_boot.o boot/lk_find.o
 lib-$(CONFIG_BOOT_LINUX_AB_CHECK) += boot/ab.o
 lib-$(CONFIG_BOOT_LINUX_NVDATA) += boot/nvdata.o
 lib-$(CONFIG_BLS_SUPPORT) += boot/bls.o
+lib-$(CONFIG_BOOT_LINUX_ZSTD) += zstd/zstd.o zstd/xxhash.o
 
 ccflags-y += -I$(srctree)/lib/libfdt
 ccflags-y += -I$(srctree)/lib/tinf
 # tinf asserts its invariants; kaeru has no C library to report them.
 CFLAGS_tinflate.o += -DNDEBUG
+# Linux's zstd (lib/zstd/README): its few Linux headers come from compat/.
+ZSTD_CFLAGS := -I$(srctree)/lib/zstd/compat -I$(srctree)/lib/zstd/include -Wno-undef
+# One Huffman decoder and the short sequence decoder: 12 KB smaller, slower,
+# and any zstd frame still decodes.
+ZSTD_CFLAGS += -DHUF_FORCE_DECOMPRESS_X1 -DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
+CFLAGS_zstd.o += $(ZSTD_CFLAGS)
+CFLAGS_xxhash.o += $(ZSTD_CFLAGS)
 
 lib-$(CONFIG_BOOTLOADER_MESSAGE_SUPPORT) += bootloader_message.o

@@ -77,6 +77,9 @@
 #include <lib/fs/ext4.h>
 #include <lib/fs/ext4_part.h>
 #include <lib/string.h>
+#ifdef CONFIG_BOOT_LINUX_ZSTD
+#include <lib/zstd.h>
+#endif
 #include <stage1/memory.h>
 
 #include <tinf.h>
@@ -275,14 +278,14 @@ static int is_zboot(const uint8_t* p) {
 }
 
 // The kernel goes to the next 2 MiB boundary. A compressed one, Image.gz or
-// an EFI zboot image with a gzip payload, is read to the end of the region
-// and unpacked to that boundary.
+// an EFI zboot image with a gzip or (CONFIG_BOOT_LINUX_ZSTD) zstd payload,
+// is read to the end of the region and unpacked to that boundary.
 static int load_kernel(struct loader* l, const char* rel, struct linux_image* img) {
     struct ext4_file* file = NULL;
     uint8_t head[ZBOOT_HEAD];
     const char* kind;
     uint32_t base, n, at, out, off = 0, len;
-    int ret;
+    int ret = 0, is_zstd = 0;
 
     if (open_file(l, "kernel", rel, &file, &n))
         return -1;
@@ -311,7 +314,10 @@ static int load_kernel(struct loader* l, const char* rel, struct linux_image* im
         for (int i = 0; i < ZBOOT_COMP_MAX; i++) // Not memcpy: -mno-unaligned-access
             comp[i] = (char)head[ZBOOT_COMP + i];
         comp[ZBOOT_COMP_MAX] = '\0';
-        if (strcmp(comp, "gzip")) {
+#ifdef CONFIG_BOOT_LINUX_ZSTD
+        is_zstd = !strcmp(comp, "zstd");
+#endif
+        if (strcmp(comp, "gzip") && !is_zstd) {
             ext4_close(file);
             say(l->log, "  EFI zboot (%.8s), not supported", comp);
             return -1;
@@ -323,7 +329,7 @@ static int load_kernel(struct loader* l, const char* rel, struct linux_image* im
             say(l->log, "  EFI zboot: bad payload %u+%u", (unsigned)off, (unsigned)len);
             return -1;
         }
-        kind = "EFI zboot, gzip";
+        kind = is_zstd ? "EFI zboot, zstd" : "EFI zboot, gzip";
     } else if (n >= 18 && head[0] == 0x1F && head[1] == 0x8B) {
         len = n;
         kind = "gzip";
@@ -346,9 +352,32 @@ static int load_kernel(struct loader* l, const char* rel, struct linux_image* im
         return -1;
 
     out = at - base;
+#ifdef CONFIG_BOOT_LINUX_ZSTD
+    if (is_zstd) {
+        // zstd's workspace goes right below the compressed file; the
+        // kernel unpacks up to it.
+        uint32_t ws_len = (uint32_t)kaeru_zstd_workspace_size();
+        uint32_t ws = (at - ws_len) & ~(uint32_t)63;
+        const char* why = NULL;
+        long r;
+
+        if (ws < base || ws > at) {
+            say(l->log, "  does not fit the load region");
+            return -1;
+        }
+        r = kaeru_zstd_unpack((void*)(uintptr_t)base, ws - base,
+                              (const void*)(uintptr_t)(at + off), len, (void*)(uintptr_t)ws,
+                              ws_len, &why);
+        if (r < 0) {
+            say(l->log, "  %s: %.40s", kind, why);
+            return -1;
+        }
+        out = (uint32_t)r;
+    } else
+#endif
     ret = tinf_gzip_uncompress((void*)(uintptr_t)base, &out, (const void*)(uintptr_t)(at + off),
                                len);
-    if (ret != TINF_OK) {
+    if (!is_zstd && ret != TINF_OK) {
         say(l->log, "  %s: %s", kind,
             ret == TINF_BUF_ERROR ? "unpacked kernel does not fit" : "damaged");
         return -1;
