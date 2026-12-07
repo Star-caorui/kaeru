@@ -308,7 +308,8 @@ static int load_kernel(struct loader* l, const char* rel, struct linux_image* im
     if (n >= ZBOOT_HEAD && is_zboot(head)) {
         char comp[ZBOOT_COMP_MAX + 1];
 
-        memcpy(comp, head + ZBOOT_COMP, ZBOOT_COMP_MAX);
+        for (int i = 0; i < ZBOOT_COMP_MAX; i++) // Not memcpy: -mno-unaligned-access
+            comp[i] = (char)head[ZBOOT_COMP + i];
         comp[ZBOOT_COMP_MAX] = '\0';
         if (strcmp(comp, "gzip")) {
             ext4_close(file);
@@ -431,6 +432,13 @@ static int read_config(struct loader* l, struct extlinux_config* cfg) {
     return 0;
 }
 
+// Byte at a time: -mno-unaligned-access, and kaeru's memcpy faults on
+// unaligned pointers (also used with the MMU off, by linux_fixup()).
+static void copy_n(char* dst, const char* src, size_t n) {
+    while (n--)
+        *dst++ = *src++;
+}
+
 static void copy_str(char* dst, const char* src, size_t n) {
     size_t i = 0;
 
@@ -455,7 +463,7 @@ static int load_initrds(struct loader* l, const char* list, struct linux_image* 
             say(l->log, "initrd: path too long");
             return -1;
         }
-        memcpy(path, p, n);
+        copy_n(path, p, n);
         path[n] = '\0';
         if (load_file(l, "initrd", path, img->initrd ? 4 : PAGE, &addr, &size))
             return -1;
@@ -498,11 +506,11 @@ static int panel_pair(int i, char* panel, size_t pn, char* file, size_t fn) {
         if ((panel && (size_t)(eq - start) >= pn) || (file && (size_t)(end - eq - 1) >= fn))
             return -1;
         if (panel) {
-            memcpy(panel, start, (size_t)(eq - start));
+            copy_n(panel, start, (size_t)(eq - start));
             panel[eq - start] = '\0';
         }
         if (file) {
-            memcpy(file, eq + 1, (size_t)(end - eq - 1));
+            copy_n(file, eq + 1, (size_t)(end - eq - 1));
             file[end - eq - 1] = '\0';
         }
         return 0;
@@ -955,7 +963,7 @@ static const void* pick_fdt(const struct linux_image* img, const void* lk_fdt, i
     }
     v += VIDEOLFB_NAME;
     n = strnlen(v, (size_t)len - VIDEOLFB_NAME);
-    memcpy(panel, v, n < 40 ? n : 40);
+    copy_n(panel, v, n < 40 ? n : 40);
     panel[n < 40 ? n : 40] = '\0';
     say(log, "panel: %s", panel);
     for (i = 0; i < LINUX_FDT_ALTS; i++) {

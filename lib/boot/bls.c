@@ -94,6 +94,29 @@ static void say(bls_log_t log, const char* fmt, ...) {
 // ---------------------------------------------------------------------------
 // UAPI.10 version comparison
 
+// Byte at a time on purpose: kaeru builds with -mno-unaligned-access, its
+// memcpy faults on unaligned pointers, and values start anywhere in an
+// entry. No struct assignment either: the compiler makes it a memcpy.
+static void copy(void* dst, const void* src, size_t n) {
+    uint8_t* d = dst;
+    const uint8_t* s = src;
+
+    while (n--)
+        *d++ = *s++;
+}
+
+static void swap(void* a, void* b, size_t n) {
+    uint8_t* x = a;
+    uint8_t* y = b;
+
+    while (n--) {
+        uint8_t t = *x;
+
+        *x++ = *y;
+        *y++ = t;
+    }
+}
+
 static int is_digit(char c) {
     return c >= '0' && c <= '9';
 }
@@ -211,7 +234,7 @@ static int ends_with(const char* s, size_t n, const char* suffix) {
 static int name_entry(const char* name, struct bls_meta* meta, char* label, size_t label_len) {
     size_t n = strlen(name) - 5, i, plus = n;
 
-    memcpy(meta->file, name, n);
+    copy(meta->file, name, n);
     meta->file[n] = '\0';
 
     // A counter is "+" digits, optionally "-" digits, right before .conf.
@@ -245,7 +268,7 @@ static int name_entry(const char* name, struct bls_meta* meta, char* label, size
     }
     if (n >= label_len)
         return -1;
-    memcpy(label, name, n);
+    copy(label, name, n);
     label[n] = '\0';
     return 0;
 }
@@ -254,7 +277,7 @@ static int name_entry(const char* name, struct bls_meta* meta, char* label, size
 static int set_field(char* dst, size_t len, const char* v, size_t n) {
     if (n >= len)
         return -1;
-    memcpy(dst, v, n);
+    copy(dst, v, n);
     dst[n] = '\0';
     return 0;
 }
@@ -267,8 +290,8 @@ static int set_path(char* dst, size_t len, const char* prefix, const char* v, si
         v++, n--;
     if (!n || p + n >= len)
         return -1;
-    memcpy(dst, prefix, p);
-    memcpy(dst + p, v, n);
+    copy(dst, prefix, p);
+    copy(dst + p, v, n);
     dst[p + n] = '\0';
     return 0;
 }
@@ -281,7 +304,7 @@ static int add_line(char* dst, size_t len, const char* line) {
         return -1;
     if (have)
         dst[have++] = '\n';
-    memcpy(dst + have, line, n + 1);
+    copy(dst + have, line, n + 1);
     return 0;
 }
 
@@ -323,7 +346,7 @@ static void parse_line(const char* key, size_t klen, const char* v, size_t n, co
         } else {
             if (have)
                 e->append[have++] = ' ';
-            memcpy(e->append + have, v, n);
+            copy(e->append + have, v, n);
             e->append[have + n] = '\0';
             e->has_append = 1;
         }
@@ -456,7 +479,7 @@ static void find_dtb_dir(struct ext4_fs* fs, const char* prefix, const char* ver
         if (npf_snprintf(path, sizeof(path), "%s%s", dir, fdtfile) >= (int)sizeof(path))
             continue;
         if (exists(fs, path)) {
-            memcpy(e->fdtdir, dir, (size_t)n + 1);
+            copy(e->fdtdir, dir, (size_t)n + 1);
             return;
         }
     }
@@ -474,7 +497,7 @@ static int collect(void* p, const char* name, int type) {
         l->dropped++;
         return 0;
     }
-    memcpy(l->names[l->count], name, n + 1);
+    copy(l->names[l->count], name, n + 1);
     l->prefix_of[l->count] = (uint8_t)l->prefix;
     l->count++;
     return 0;
@@ -483,15 +506,13 @@ static int collect(void* p, const char* name, int type) {
 int bls_read(struct ext4_fs* fs, struct extlinux_config* cfg, bls_log_t log) {
     struct bls_listing* listing;
     struct bls_meta* meta;
-    struct extlinux_entry* tmp;
     char path[EXTLINUX_PATH_MAX];
     int i, j, count = 0, ret = 0;
 
     memset(cfg, 0, sizeof(*cfg));
     listing = malloc(sizeof(*listing));
     meta = malloc(sizeof(*meta) * EXTLINUX_MAX_ENTRIES);
-    tmp = malloc(sizeof(*tmp));
-    if (!listing || !meta || !tmp) {
+    if (!listing || !meta) {
         ret = EXTLINUX_ETOOMANY;
         say(log, "BLS: out of memory");
         goto out;
@@ -551,13 +572,8 @@ int bls_read(struct ext4_fs* fs, struct extlinux_config* cfg, bls_log_t log) {
     // Insertion sort: a handful of entries.
     for (i = 1; i < count; i++) {
         for (j = i; j > 0 && cmp_meta(&meta[j], &meta[j - 1]) < 0; j--) {
-            struct bls_meta mt = meta[j];
-
-            meta[j] = meta[j - 1];
-            meta[j - 1] = mt;
-            memcpy(tmp, &cfg->entries[j], sizeof(*tmp));
-            memcpy(&cfg->entries[j], &cfg->entries[j - 1], sizeof(*tmp));
-            memcpy(&cfg->entries[j - 1], tmp, sizeof(*tmp));
+            swap(&meta[j], &meta[j - 1], sizeof(meta[j]));
+            swap(&cfg->entries[j], &cfg->entries[j - 1], sizeof(cfg->entries[j]));
         }
     }
     cfg->count = count;
@@ -565,8 +581,6 @@ int bls_read(struct ext4_fs* fs, struct extlinux_config* cfg, bls_log_t log) {
     ret = count;
 
 out:
-    if (tmp)
-        free(tmp);
     if (meta)
         free(meta);
     if (listing)
