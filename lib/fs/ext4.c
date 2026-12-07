@@ -831,16 +831,16 @@ static long read_node(struct ext4_node* node, uint64_t filesize, uint64_t pos, v
 // Directories and symlinks (GRUB: grub_ext2_iterate_dir,
 // grub_ext2_read_symlink).
 
-// Looks NAME up in directory DIR. On success *FOUND is a new node (free
-// with free()), or NULL if no entry matched.
-static int dir_lookup(struct ext4_node* dir, const char* name, uint32_t namelen,
-                      struct ext4_node** found, enum node_type* foundtype) {
+// Calls FN for each entry of directory DIR that has an inode, with its name
+// (NUL terminated) and dirent file type, until FN returns nonzero. Returns
+// FN's nonzero value, EXT4_OK after the last entry, or an error.
+typedef int (*dirent_fn)(void* ctx, const struct ext2_dirent* dirent, const char* name);
+
+static int iterate_dir(struct ext4_node* dir, dirent_fn fn, void* ctx) {
     struct ext4_fs* fs = dir->fs;
     uint64_t dirsize;
     uint64_t fpos = 0;
     int err;
-
-    *found = NULL;
 
     err = node_read_inode(dir);
     if (err)
@@ -852,7 +852,6 @@ static int dir_lookup(struct ext4_node* dir, const char* name, uint32_t namelen,
     // GRUB reads only the low 32 bits of a directory's size.
     dirsize = le32(dir->inode.size);
 
-    // Search the file.
     while (fpos < dirsize) {
         struct ext2_dirent dirent;
         char filename[MAX_NAMELEN + 1];
@@ -873,52 +872,91 @@ static int dir_lookup(struct ext4_node* dir, const char* name, uint32_t namelen,
             (le16(dirent.direntlen) & 3) || inblock + le16(dirent.direntlen) > fs->bs)
             return EXT4_EBADFS;
 
-        if (le32(dirent.inode) != 0 && dirent.namelen == namelen) {
+        if (le32(dirent.inode) != 0) {
             r = read_node(dir, dirsize, fpos + sizeof(dirent), filename, dirent.namelen);
             if (r < 0)
                 return (int)r;
             if (r != dirent.namelen)
                 return EXT4_EBADFS;
+            filename[dirent.namelen] = '\0';
 
-            if (names_equal(filename, dirent.namelen, name, namelen)) {
-                struct ext4_node* fdiro = malloc(sizeof(*fdiro));
-                enum node_type type = NODE_UNKNOWN;
-
-                if (!fdiro)
-                    return EXT4_ENOMEM;
-
-                fdiro->fs = fs;
-                fdiro->ino = le32(dirent.inode);
-                fdiro->inode_read = 0;
-
-                if (dirent.filetype != FILETYPE_UNKNOWN) {
-                    if (dirent.filetype == FILETYPE_DIRECTORY)
-                        type = NODE_DIR;
-                    else if (dirent.filetype == FILETYPE_SYMLINK)
-                        type = NODE_SYMLINK;
-                    else if (dirent.filetype == FILETYPE_REG)
-                        type = NODE_REG;
-                } else {
-                    // The filetype can not be read from the dirent, read
-                    // the inode to get more information.
-                    err = node_read_inode(fdiro);
-                    if (err) {
-                        free(fdiro);
-                        return err;
-                    }
-                    type = inode_type(&fdiro->inode);
-                }
-
-                *found = fdiro;
-                *foundtype = type;
-                return EXT4_OK;
-            }
+            err = fn(ctx, &dirent, filename);
+            if (err)
+                return err;
         }
 
         fpos += le16(dirent.direntlen);
     }
 
     return EXT4_OK;
+}
+
+struct lookup_ctx {
+    struct ext4_node* dir;
+    const char* name;
+    uint32_t namelen;
+    struct ext4_node* found;
+    enum node_type type;
+};
+
+// Positive: stops iterate_dir() without being mistaken for an error.
+#define LOOKUP_FOUND 1
+
+static int lookup_one(void* p, const struct ext2_dirent* dirent, const char* filename) {
+    struct lookup_ctx* c = p;
+    struct ext4_node* fdiro;
+    enum node_type type = NODE_UNKNOWN;
+    int err;
+
+    if (dirent->namelen != c->namelen || !names_equal(filename, dirent->namelen, c->name,
+                                                       c->namelen))
+        return 0;
+
+    fdiro = malloc(sizeof(*fdiro));
+    if (!fdiro)
+        return EXT4_ENOMEM;
+
+    fdiro->fs = c->dir->fs;
+    fdiro->ino = le32(dirent->inode);
+    fdiro->inode_read = 0;
+
+    if (dirent->filetype != FILETYPE_UNKNOWN) {
+        if (dirent->filetype == FILETYPE_DIRECTORY)
+            type = NODE_DIR;
+        else if (dirent->filetype == FILETYPE_SYMLINK)
+            type = NODE_SYMLINK;
+        else if (dirent->filetype == FILETYPE_REG)
+            type = NODE_REG;
+    } else {
+        // The filetype can not be read from the dirent, read the inode to
+        // get more information.
+        err = node_read_inode(fdiro);
+        if (err) {
+            free(fdiro);
+            return err;
+        }
+        type = inode_type(&fdiro->inode);
+    }
+
+    c->found = fdiro;
+    c->type = type;
+    return LOOKUP_FOUND;
+}
+
+// Looks NAME up in directory DIR. On success *FOUND is a new node (free
+// with free()), or NULL if no entry matched.
+static int dir_lookup(struct ext4_node* dir, const char* name, uint32_t namelen,
+                      struct ext4_node** found, enum node_type* foundtype) {
+    struct lookup_ctx c = {.dir = dir, .name = name, .namelen = namelen};
+    int err = iterate_dir(dir, lookup_one, &c);
+
+    *found = NULL;
+    if (err == LOOKUP_FOUND) {
+        *found = c.found;
+        *foundtype = c.type;
+        return EXT4_OK;
+    }
+    return err;
 }
 
 // Returns a malloc()ed, NUL terminated target in *OUT.
@@ -1312,6 +1350,63 @@ int ext4_open(struct ext4_fs* fs, const char* path, struct ext4_file** out) {
     file->size = inode_size_bytes(&file->node.inode);
     *out = file;
     return EXT4_OK;
+}
+
+// Internal: a list callback asked to stop; ext4_list() returns EXT4_OK.
+#define EXT4_ESTOPPED (-100)
+
+struct list_ctx {
+    ext4_list_fn fn;
+    void* ctx;
+};
+
+static int list_one(void* p, const struct ext2_dirent* dirent, const char* name) {
+    struct list_ctx* c = p;
+    int type = EXT4_TYPE_OTHER;
+
+    if ((name[0] == '.' && !name[1]) || (name[0] == '.' && name[1] == '.' && !name[2]))
+        return 0;
+    if (dirent->filetype == FILETYPE_REG)
+        type = EXT4_TYPE_REG;
+    else if (dirent->filetype == FILETYPE_DIRECTORY)
+        type = EXT4_TYPE_DIR;
+    else if (dirent->filetype == FILETYPE_SYMLINK)
+        type = EXT4_TYPE_SYMLINK;
+    else if (dirent->filetype == FILETYPE_UNKNOWN)
+        type = EXT4_TYPE_UNKNOWN;
+    return c->fn(c->ctx, name, type) ? EXT4_ESTOPPED : 0;
+}
+
+int ext4_list(struct ext4_fs* fs, const char* path, ext4_list_fn fn, void* ctx) {
+    struct find_ctx find = {
+            .rootnode = &fs->root,
+            .symlinknest = 0,
+            .currnode = NULL,
+    };
+    struct list_ctx c = {.fn = fn, .ctx = ctx};
+    struct ext4_node dir;
+    int err;
+
+    if (!path || path[0] != '/')
+        return EXT4_EINVAL;
+
+    err = go_to_root(&find);
+    if (err)
+        return err;
+    err = find_file(path, &find);
+    if (err) {
+        free_stack(&find);
+        return err;
+    }
+    if (find.currnode->type != NODE_DIR) {
+        free_stack(&find);
+        return EXT4_ENOTDIR;
+    }
+    copy_bytes(&dir, find.currnode->node, sizeof(dir));
+    free_stack(&find);
+
+    err = iterate_dir(&dir, list_one, &c);
+    return err == EXT4_ESTOPPED ? EXT4_OK : err;
 }
 
 void ext4_close(struct ext4_file* file) {

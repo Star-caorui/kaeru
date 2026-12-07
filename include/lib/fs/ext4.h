@@ -57,4 +57,22 @@ uint64_t ext4_file_size(const struct ext4_file* file);
 // past the end of the file), or a negative enum ext4_err.
 long ext4_read(struct ext4_file* file, uint64_t pos, void* buf, uint32_t len);
 
+// What ext4_list() says an entry is, from its directory entry.
+enum ext4_type {
+    EXT4_TYPE_UNKNOWN = 0, // The file system does not record types (open it to find out)
+    EXT4_TYPE_REG = 1,
+    EXT4_TYPE_DIR = 2,
+    EXT4_TYPE_SYMLINK = 3,
+    EXT4_TYPE_OTHER = 4,
+};
+
+// Called for each entry but "." and "..", with its NUL terminated name;
+// returning nonzero stops the listing.
+typedef int (*ext4_list_fn)(void* ctx, const char* name, int type);
+
+// Lists the directory at the absolute path (symlinks followed), in on-disk
+// order. Returns EXT4_OK, also when fn stopped it early, or an error
+// (EXT4_ENOTDIR if path is not a directory).
+int ext4_list(struct ext4_fs* fs, const char* path, ext4_list_fn fn, void* ctx);
+
 const char* ext4_strerror(int err);
