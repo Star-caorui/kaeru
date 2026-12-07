@@ -22,6 +22,7 @@
  */
 
 #include <lib/string.h>
+#include <stdint.h>
 
 int memcmp(const void* s1, const void* s2, size_t n) {
     if (n != 0) {
@@ -32,6 +33,33 @@ int memcmp(const void* s1, const void* s2, size_t n) {
         } while (--n != 0);
     }
     return (0);
+}
+
+void* __memcpy_arm(void* dest, const void* src, size_t n);
+
+// Arm's optimised routine (arch/arm/memcpy.S) assumes unaligned accesses
+// work, which they do not where kaeru runs (built with
+// -mno-unaligned-access, and LK faults on them): it gets only what it can
+// copy with both pointers word aligned. The compiler calls memcpy for
+// struct assignment too. No loop distribution here, or the byte loops
+// would become calls to memcpy.
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+void* memcpy(void* dest, const void* src, size_t n) {
+    unsigned char* d = dest;
+    const unsigned char* s = src;
+
+    if (((uintptr_t)d ^ (uintptr_t)s) & 3) {
+        while (n--)
+            *d++ = *s++;
+        return dest;
+    }
+    while (n && ((uintptr_t)d & 3)) {
+        *d++ = *s++;
+        n--;
+    }
+    if (n)
+        __memcpy_arm(d, s, n);
+    return dest;
 }
 
 void* memmove(void* dest, const void* src, size_t count) {

@@ -586,7 +586,7 @@ L(cpy_notaligned):
 
 END (__memcpy_arm)
 
-.global memcpy
-.set memcpy, __memcpy_arm
+/* memcpy itself is lib/libc/string.c: this routine assumes unaligned
+   accesses work, and kaeru runs where they fault. */
 
 .section .note.GNU-stack, "", %progbits
