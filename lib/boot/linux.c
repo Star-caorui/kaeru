@@ -19,9 +19,10 @@
 //
 // The kernel runs where it was loaded: arm64 Images may sit at any 2 MiB
 // boundary in RAM (flags bit 3), so nothing is copied before the jump. A
-// gzip kernel (Image.gz) is read to the end of the region first and
-// unpacked to that boundary, with tinf; the unpacked Image must end before
-// the compressed file starts.
+// gzip kernel (Image.gz), or an EFI zboot one (vmlinuz.efi) whose payload
+// is gzip, is read to the end of the region first and unpacked to that
+// boundary, with tinf; the unpacked Image must end before the compressed
+// file starts.
 //
 // linux_fixup() does what a bootloader has to on this hardware: the tree
 // the kernel gets is the one from the partition, with what depends on the
@@ -251,12 +252,29 @@ static int load_file(struct loader* l, const char* what, const char* rel, uint32
     return 0;
 }
 
-// The kernel goes to the next 2 MiB boundary. A gzip one is read to the
-// end of the region and unpacked to that boundary.
+// An EFI zboot image (vmlinuz.efi, CONFIG_EFI_ZBOOT) is a PE/COFF program
+// that unpacks the Image it carries. Its header (the kernel's
+// drivers/firmware/efi/libstub/zboot-header.S) also says where the
+// compressed Image is, for loaders that do not run EFI programs:
+#define ZBOOT_HEAD 0x40     // Bytes read to recognise the formats
+#define ZBOOT_OFFSET 0x08   // Payload offset from the start of the file
+#define ZBOOT_SIZE 0x0C     // Payload size
+#define ZBOOT_COMP 0x18     // Compression, NUL terminated ("gzip", "zstd")
+#define ZBOOT_COMP_MAX 0x20
+
+static int is_zboot(const uint8_t* p) {
+    return p[0] == 'M' && p[1] == 'Z' && p[4] == 'z' && p[5] == 'i' && p[6] == 'm' &&
+           p[7] == 'g';
+}
+
+// The kernel goes to the next 2 MiB boundary. A compressed one, Image.gz or
+// an EFI zboot image with a gzip payload, is read to the end of the region
+// and unpacked to that boundary.
 static int load_kernel(struct loader* l, const char* rel, struct linux_image* img) {
     struct ext4_file* file = NULL;
-    uint8_t magic[2];
-    uint32_t base, n, at, out;
+    uint8_t head[ZBOOT_HEAD];
+    const char* kind;
+    uint32_t base, n, at, out, off = 0, len;
     int ret;
 
     if (open_file(l, "kernel", rel, &file, &n))
@@ -268,7 +286,40 @@ static int load_kernel(struct loader* l, const char* rel, struct linux_image* im
         return -1;
     }
 
-    if (n < 18 || ext4_read(file, 0, magic, 2) != 2 || magic[0] != 0x1F || magic[1] != 0x8B) {
+    memset(head, 0, sizeof(head));
+    if (n >= ZBOOT_HEAD && ext4_read(file, 0, head, ZBOOT_HEAD) != ZBOOT_HEAD) {
+        ext4_close(file);
+        say(l->log, "  read failed");
+        return -1;
+    }
+    if (n < ZBOOT_HEAD && n >= 2 && ext4_read(file, 0, head, 2) != 2) {
+        ext4_close(file);
+        say(l->log, "  read failed");
+        return -1;
+    }
+
+    if (n >= ZBOOT_HEAD && is_zboot(head)) {
+        char comp[ZBOOT_COMP_MAX + 1];
+
+        memcpy(comp, head + ZBOOT_COMP, ZBOOT_COMP_MAX);
+        comp[ZBOOT_COMP_MAX] = '\0';
+        if (strcmp(comp, "gzip")) {
+            ext4_close(file);
+            say(l->log, "  EFI zboot (%.8s), not supported", comp);
+            return -1;
+        }
+        off = LE32(head + ZBOOT_OFFSET);
+        len = LE32(head + ZBOOT_SIZE);
+        if (off < ZBOOT_HEAD || off > n || len < 18 || len > n - off) {
+            ext4_close(file);
+            say(l->log, "  EFI zboot: bad payload %u+%u", (unsigned)off, (unsigned)len);
+            return -1;
+        }
+        kind = "EFI zboot, gzip";
+    } else if (n >= 18 && head[0] == 0x1F && head[1] == 0x8B) {
+        len = n;
+        kind = "gzip";
+    } else {
         if (read_into(l, file, n, base))
             return -1;
         img->kernel = base;
@@ -287,13 +338,14 @@ static int load_kernel(struct loader* l, const char* rel, struct linux_image* im
         return -1;
 
     out = at - base;
-    ret = tinf_gzip_uncompress((void*)(uintptr_t)base, &out, (const void*)(uintptr_t)at, n);
+    ret = tinf_gzip_uncompress((void*)(uintptr_t)base, &out, (const void*)(uintptr_t)(at + off),
+                               len);
     if (ret != TINF_OK) {
-        say(l->log, "  gzip: %s",
+        say(l->log, "  %s: %s", kind,
             ret == TINF_BUF_ERROR ? "unpacked kernel does not fit" : "damaged");
         return -1;
     }
-    say(l->log, "  gzip, unpacked %u bytes at 0x%08x", (unsigned)out, (unsigned)base);
+    say(l->log, "  %s, unpacked %u bytes at 0x%08x", kind, (unsigned)out, (unsigned)base);
     img->kernel = base;
     img->kernel_size = out;
     l->next = base + out;
