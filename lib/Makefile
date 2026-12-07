@@ -29,6 +29,7 @@ lib-$(CONFIG_EXTLINUX_SUPPORT) += tinf/tinflate.o tinf/tinfgzip.o tinf/crc32.o
 lib-$(CONFIG_BOOT_LINUX_SUPPORT) += boot/linux_boot.o boot/lk_find.o
 lib-$(CONFIG_BOOT_LINUX_AB_CHECK) += boot/ab.o
 lib-$(CONFIG_BOOT_LINUX_NVDATA) += boot/nvdata.o
+lib-$(CONFIG_BLS_SUPPORT) += boot/bls.o
 
 ccflags-y += -I$(srctree)/lib/libfdt
 ccflags-y += -I$(srctree)/lib/tinf

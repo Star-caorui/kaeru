@@ -5,12 +5,15 @@
 // arm64 Linux from an extlinux.conf.
 //
 // linux_load() reads a label's files, the default one unless another is
-// named, from an ext2/3/4 partition
-// into one region:
+// named, from an ext2/3/4 partition: from extlinux.conf, or without one,
+// with CONFIG_BLS_SUPPORT, from Boot Loader Specification entries
+// (lib/boot/bls.c). Into one region:
 //
 //   kernel    at the first 2 MiB boundary, image_size bytes (its bss too)
-//   initrd    page aligned, if the label has one
-//   fdt       page aligned, the tree as read
+//   initrd    page aligned, if the label has one; several (BLS) follow
+//             each other 4 bytes aligned, NULs between them
+//   fdt       page aligned, the tree as read; with FDTDIR also the trees
+//             CONFIG_BOOT_LINUX_FDTFILE_PANELS names for other panels
 //   tree      page aligned, the tree's size plus TREE_SLACK, filled in by
 //             linux_fixup()
 //   devinfo   one page
@@ -40,6 +43,9 @@
 //    normal world. The words go to the devinfo page, and
 //    /reserved-memory/devinfo, if the tree has that node, gets the page as
 //    its reg.
+//  - With FDTDIR, the tree is the one for the panel LK names in its
+//    /chosen/atag,videolfb, if CONFIG_BOOT_LINUX_FDTFILE_PANELS has one,
+//    else the board's; /chosen/kaeru,linux-fdtfile says which file.
 //  - APPEND becomes /chosen/bootargs, the initrd /chosen/linux,initrd-*.
 //  - With CONFIG_BOOT_LINUX_NVDATA, nvdata's records go to the Wi-Fi and
 //    Bluetooth nodes (lib/boot/nvdata.c).
@@ -60,6 +66,7 @@
 //
 
 #include <arch/cache.h>
+#include <lib/boot/bls.h>
 #include <lib/boot/linux.h>
 #include <lib/boot/nvdata.h>
 #include <lib/boot/target.h>
@@ -142,9 +149,9 @@ static void describe_kernel(struct linux_image* img, linux_log_t log) {
     }
 }
 
-static int describe_fdt(const struct linux_image* img, linux_log_t log) {
-    const uint8_t* p = (const uint8_t*)(uintptr_t)img->fdt;
-    uint32_t n = img->fdt_size, magic = n >= 8 ? be32(p) : 0;
+static int describe_fdt(uint32_t addr, uint32_t n, linux_log_t log) {
+    const uint8_t* p = (const uint8_t*)(uintptr_t)addr;
+    uint32_t magic = n >= 8 ? be32(p) : 0;
 
     if (magic == 0xD00DFEED) {
         uint32_t total = be32(p + 4);
@@ -365,7 +372,20 @@ static int read_config(struct loader* l, struct extlinux_config* cfg) {
             break;
     }
     if (!l->cfg_path) {
+#ifdef CONFIG_BLS_SUPPORT
+        // No extlinux.conf: Boot Loader Specification entries, with paths
+        // made absolute, so any config path resolves them.
+        int n = bls_read(l->fs, cfg, l->log);
+
+        if (n > 0) {
+            l->cfg_path = "/";
+            say(l->log, "config: BLS, %d entries", n);
+            return 0;
+        }
+        say(l->log, "no extlinux.conf, no BLS entries");
+#else
         say(l->log, "no /extlinux/ or /boot/extlinux/extlinux.conf");
+#endif
         return -1;
     }
     if (err) {
@@ -419,9 +439,106 @@ static void copy_str(char* dst, const char* src, size_t n) {
     dst[i] = '\0';
 }
 
+// The initrds of an entry, "\n" separated (several only from BLS), one
+// after the other: the first on a page, the next ones 4 bytes aligned,
+// with NULs between them, which the kernel skips between initramfs
+// archives. img->initrd spans them all.
+static int load_initrds(struct loader* l, const char* list, struct linux_image* img) {
+    char path[EXTLINUX_PATH_MAX];
+    const char* p = list;
+
+    while (*p) {
+        size_t n = strcspn(p, "\n");
+        uint32_t addr, size, prev_end = l->next;
+
+        if (n >= sizeof(path)) {
+            say(l->log, "initrd: path too long");
+            return -1;
+        }
+        memcpy(path, p, n);
+        path[n] = '\0';
+        if (load_file(l, "initrd", path, img->initrd ? 4 : PAGE, &addr, &size))
+            return -1;
+        if (!img->initrd)
+            img->initrd = addr;
+        else
+            memset((void*)(uintptr_t)prev_end, 0, addr - prev_end);
+        img->initrd_size = addr + size - img->initrd;
+        p += n;
+        if (*p)
+            p++;
+    }
+    return 0;
+}
+
+// The i-th "lcmname=fdtfile" pair of CONFIG_BOOT_LINUX_FDTFILE_PANELS, as
+// NUL terminated copies (either may be NULL). Returns 0, or -1 past the
+// last pair or for one that does not fit. Byte reads only: it also runs
+// with the MMU off.
+static int panel_pair(int i, char* panel, size_t pn, char* file, size_t fn) {
+    const char* p = CONFIG_BOOT_LINUX_FDTFILE_PANELS;
+
+    for (;;) {
+        const char *start, *eq, *end;
+
+        while (*p == ' ')
+            p++;
+        if (!*p)
+            return -1;
+        start = p;
+        while (*p && *p != ' ')
+            p++;
+        end = p;
+        for (eq = start; eq < end && *eq != '='; eq++)
+            ;
+        if (eq == end || eq == start || eq + 1 == end)
+            continue; // Not a pair
+        if (i--)
+            continue;
+        if ((panel && (size_t)(eq - start) >= pn) || (file && (size_t)(end - eq - 1) >= fn))
+            return -1;
+        if (panel) {
+            memcpy(panel, start, (size_t)(eq - start));
+            panel[eq - start] = '\0';
+        }
+        if (file) {
+            memcpy(file, eq + 1, (size_t)(end - eq - 1));
+            file[end - eq - 1] = '\0';
+        }
+        return 0;
+    }
+}
+
+// With FDTDIR, the trees CONFIG_BOOT_LINUX_FDTFILE_PANELS names for other
+// panels, from the same directory; linux_fixup() picks one by the panel LK
+// found. A missing or broken one is left out.
+static void load_panel_fdts(struct loader* l, const char* fdtdir, struct linux_image* img) {
+    char file[EXTLINUX_PATH_MAX], path[EXTLINUX_PATH_MAX];
+    struct ext4_file* probe = NULL;
+    int i;
+
+    for (i = 0; i < LINUX_FDT_ALTS && !panel_pair(i, NULL, 0, file, sizeof(file)); i++) {
+        uint32_t addr, size;
+
+        if (extlinux_fdtdir_path(l->cfg_path, fdtdir, file, path, sizeof(path)))
+            continue;
+        if (ext4_open(l->fs, path, &probe)) {
+            say(l->log, "fdt for panel %d: no %.40s", i + 1, file);
+            continue;
+        }
+        ext4_close(probe);
+        if (load_file(l, "fdt", path, PAGE, &addr, &size) || describe_fdt(addr, size, l->log))
+            continue;
+        img->alt_fdt[i] = addr;
+        img->alt_fdt_size[i] = size;
+    }
+}
+
 static int load_entry(struct loader* l, const struct extlinux_entry* e, int require_image,
                       struct linux_image* img) {
     char fdt_path[EXTLINUX_PATH_MAX];
+    uint32_t largest;
+    int i;
 
     copy_str(img->label, e->label, sizeof(img->label));
     copy_str(img->append, e->append, sizeof(img->append));
@@ -441,8 +558,7 @@ static int load_entry(struct loader* l, const struct extlinux_entry* e, int requ
         l->next = img->kernel + img->image_size;
     }
 
-    if (e->initrd[0] &&
-        load_file(l, "initrd", e->initrd, PAGE, &img->initrd, &img->initrd_size))
+    if (e->initrd[0] && load_initrds(l, e->initrd, img))
         return -1;
 
     if (e->fdt[0]) {
@@ -464,12 +580,21 @@ static int load_entry(struct loader* l, const struct extlinux_entry* e, int requ
         say(l->log, "fdt: none given");
         return -1;
     }
-    if (describe_fdt(img, l->log))
+    if (describe_fdt(img->fdt, img->fdt_size, l->log))
         return -1;
+    if (!e->fdt[0] && e->fdtdir[0]) {
+        img->fdt_from_dir = 1;
+        load_panel_fdts(l, e->fdtdir, img);
+    }
 
-    // Room for the tree to boot with, then the devinfo and nvdata pages.
+    // Room for the tree to boot with, the largest one, then the devinfo and
+    // nvdata pages.
+    largest = img->fdt_size;
+    for (i = 0; i < LINUX_FDT_ALTS; i++)
+        if (img->alt_fdt_size[i] > largest)
+            largest = img->alt_fdt_size[i];
     img->tree = ROUNDUP(l->next, PAGE);
-    img->tree_size = ROUNDUP(img->fdt_size + TREE_SLACK, PAGE);
+    img->tree_size = ROUNDUP(largest + TREE_SLACK, PAGE);
     img->devinfo = img->tree + img->tree_size;
     img->end = img->devinfo + DEVINFO_SIZE;
 #ifdef CONFIG_BOOT_LINUX_NVDATA
@@ -628,6 +753,9 @@ uint32_t linux_checksum(const struct linux_image* img) {
         s = sum_range(s, img->initrd, img->initrd_size);
     if (img->nvdata)
         s = sum_range(s, img->nvdata, NVDATA_SIZE);
+    for (int i = 0; i < LINUX_FDT_ALTS; i++)
+        if (img->alt_fdt[i])
+            s = sum_range(s, img->alt_fdt[i], img->alt_fdt_size[i]);
     return sum_range(s, img->fdt, img->fdt_size);
 }
 
@@ -803,10 +931,50 @@ again:
     return 0;
 }
 
+// The tree for the panel LK found: MediaTek's LK names it in
+// /chosen/atag,videolfb (struct tag_videolfb: fb_base, islcmfound, fps,
+// vram, then the name at offset 20). *pick is the CONFIG_BOOT_LINUX_
+// FDTFILE_PANELS pair taken, or -1 for the default tree.
+#define VIDEOLFB_NAME 20
+
+static const void* pick_fdt(const struct linux_image* img, const void* lk_fdt, int* pick,
+                            linux_log_t log) {
+    char panel[EXTLINUX_NAME_MAX];
+    const char* v;
+    size_t n;
+    int len, i;
+
+    *pick = -1;
+    if (!img->fdt_from_dir || !plausible_tree(lk_fdt))
+        return (const void*)(uintptr_t)img->fdt;
+    i = fdt_path_offset(lk_fdt, "/chosen");
+    v = i < 0 ? NULL : fdt_getprop(lk_fdt, i, "atag,videolfb", &len);
+    if (!v || len <= VIDEOLFB_NAME) {
+        say(log, "panel: LK names none");
+        return (const void*)(uintptr_t)img->fdt;
+    }
+    v += VIDEOLFB_NAME;
+    n = strnlen(v, (size_t)len - VIDEOLFB_NAME);
+    memcpy(panel, v, n < 40 ? n : 40);
+    panel[n < 40 ? n : 40] = '\0';
+    say(log, "panel: %s", panel);
+    for (i = 0; i < LINUX_FDT_ALTS; i++) {
+        if (!img->alt_fdt[i] || panel_pair(i, panel, sizeof(panel), NULL, 0))
+            continue;
+        if (strlen(panel) == n && !memcmp(panel, v, n)) {
+            *pick = i;
+            return (const void*)(uintptr_t)img->alt_fdt[i];
+        }
+    }
+    return (const void*)(uintptr_t)img->fdt;
+}
+
 int linux_fixup(const struct linux_image* img, const void* lk_fdt, linux_log_t log) {
     void* buf = (void*)(uintptr_t)img->tree;
     void* page = (void*)(uintptr_t)img->devinfo;
-    const void* ours = (const void*)(uintptr_t)img->fdt;
+    char fdtfile[EXTLINUX_PATH_MAX];
+    int pick;
+    const void* ours = pick_fdt(img, lk_fdt, &pick, log);
     fdt32_t stat[5] = {0};
     fdt32_t devinfo = 0;
 #ifdef CONFIG_BOOT_LINUX_NVDATA
@@ -852,6 +1020,11 @@ int linux_fixup(const struct linux_image* img, const void* lk_fdt, linux_log_t l
     if (!err)
         err = fdt_setprop_u32(buf, chosen, "kaeru,linux-nvdata", nvdata);
 #endif
+    if (!err && img->fdt_from_dir) {
+        if (pick < 0 || panel_pair(pick, NULL, 0, fdtfile, sizeof(fdtfile)))
+            copy_str(fdtfile, CONFIG_BOOT_LINUX_FDTFILE, sizeof(fdtfile));
+        err = fdt_setprop_string(buf, chosen, "kaeru,linux-fdtfile", fdtfile);
+    }
     if (!err && img->has_append)
         err = fdt_setprop_string(buf, chosen, "bootargs", img->append);
     if (!err && img->initrd) {

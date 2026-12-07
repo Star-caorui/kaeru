@@ -290,6 +290,29 @@ menu "Linux Boot"
               "mediatek/mt6833-xiaomi-gold.dtb". Empty means FDTDIR
               entries cannot be used.
 
+        config BOOT_LINUX_FDTFILE_PANELS
+            string "Devicetree names by panel"
+            default ""
+            help
+              Space separated "panel=name" pairs for boards built with
+              more than one panel: when the tree comes from an FDTDIR
+              (or a Boot Loader Specification entry without devicetree),
+              the name for the panel MediaTek's LK found, as it names it
+              in /chosen/atag,videolfb, replaces BOOT_LINUX_FDTFILE. The
+              trees are all loaded, and the one to boot picked when LK
+              hands over. At most four pairs.
+
+        config BLS_SUPPORT
+            bool "Read Boot Loader Specification entries"
+            default n
+            help
+              Say Y to boot loader/entries/*.conf (Boot Loader
+              Specification Type #1, as kernel-install writes them) from
+              / or /boot/ when there is no extlinux.conf. The first entry
+              in the specification's order boots; 'oem boot-once linux'
+              names one by its file name without .conf and boot counter.
+              See lib/boot/bls.c.
+
         config BOOT_LINUX_NVDATA
             bool "Pass nvdata's Wi-Fi and Bluetooth records to Linux"
             default n

@@ -13,7 +13,8 @@
 #include <stdint.h>
 
 #define EXTLINUX_MAX_ENTRIES 32
-#define EXTLINUX_NAME_MAX 64
+// Room for Boot Loader Specification entry ids (machine id and version).
+#define EXTLINUX_NAME_MAX 128
 #define EXTLINUX_PATH_MAX 256
 // arm64's COMMAND_LINE_SIZE.
 #define EXTLINUX_APPEND_MAX 2048

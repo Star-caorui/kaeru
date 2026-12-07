@@ -13,6 +13,9 @@
 
 #include <lib/boot/extlinux.h>
 
+// Trees for other panels, CONFIG_BOOT_LINUX_FDTFILE_PANELS pairs.
+#define LINUX_FDT_ALTS 4
+
 struct linux_image {
     char label[EXTLINUX_NAME_MAX];
     char append[EXTLINUX_APPEND_MAX];
@@ -25,6 +28,9 @@ struct linux_image {
     uint32_t initrd_size;
     uint32_t fdt;          // The tree as read from the partition
     uint32_t fdt_size;
+    uint32_t alt_fdt[LINUX_FDT_ALTS]; // Trees for other panels, 0 if none (FDTDIR only)
+    uint32_t alt_fdt_size[LINUX_FDT_ALTS];
+    uint8_t fdt_from_dir;  // The tree came from an FDTDIR, by the board's file name
     uint32_t tree;         // Room for the tree to boot with
     uint32_t tree_size;
     uint32_t devinfo;      // One page for LK's devinfo words
