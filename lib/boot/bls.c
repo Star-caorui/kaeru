@@ -64,14 +64,19 @@ struct bls_meta {
 };
 
 struct bls_listing {
-    const char* prefix;
+    int prefix; // Index for prefix()
     int count;
     uint8_t prefix_of[BLS_LIST_MAX]; // Index into the prefixes
     char names[BLS_LIST_MAX][BLS_FILE_MAX + 1];
     int dropped;
 };
 
-static const char* const prefixes[] = {"/", "/boot/"};
+// Not a table of pointers: stage 2 runs where it was not linked, and only
+// its GOT is relocated, so a pointer stored in data would point into the
+// link-time address space (on MT6833, the boot ROM).
+static const char* prefix(int i) {
+    return i ? "/boot/" : "/";
+}
 
 static void say(bls_log_t log, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 static void say(bls_log_t log, const char* fmt, ...) {
@@ -470,7 +475,7 @@ static int collect(void* p, const char* name, int type) {
         return 0;
     }
     memcpy(l->names[l->count], name, n + 1);
-    l->prefix_of[l->count] = (uint8_t)(l->prefix == prefixes[0] ? 0 : 1);
+    l->prefix_of[l->count] = (uint8_t)l->prefix;
     l->count++;
     return 0;
 }
@@ -494,15 +499,15 @@ int bls_read(struct ext4_fs* fs, struct extlinux_config* cfg, bls_log_t log) {
     memset(listing, 0, sizeof(*listing));
 
     for (i = 0; i < 2; i++) {
-        listing->prefix = prefixes[i];
-        npf_snprintf(path, sizeof(path), "%sloader/entries", prefixes[i]);
+        listing->prefix = i;
+        npf_snprintf(path, sizeof(path), "%sloader/entries", prefix(i));
         ext4_list(fs, path, collect, listing);
     }
     if (listing->dropped)
         say(log, "BLS: %d entries over %d ignored", listing->dropped, BLS_LIST_MAX);
 
     for (i = 0; i < listing->count; i++) {
-        const char* prefix = prefixes[listing->prefix_of[i]];
+        const char* pre = prefix(listing->prefix_of[i]);
         struct extlinux_entry* e;
         struct bls_meta* m;
         struct entry_state st;
@@ -519,7 +524,7 @@ int bls_read(struct ext4_fs* fs, struct extlinux_config* cfg, bls_log_t log) {
         memset(m, 0, sizeof(*m));
         memset(&st, 0, sizeof(st));
 
-        npf_snprintf(path, sizeof(path), "%sloader/entries/%s", prefix, listing->names[i]);
+        npf_snprintf(path, sizeof(path), "%sloader/entries/%s", pre, listing->names[i]);
         if (name_entry(listing->names[i], m, e->label, sizeof(e->label))) {
             say(log, "BLS: %.40s: name too long", listing->names[i]);
             continue;
@@ -528,7 +533,7 @@ int bls_read(struct ext4_fs* fs, struct extlinux_config* cfg, bls_log_t log) {
             say(log, "BLS: %.40s: cannot read", listing->names[i]);
             continue;
         }
-        if (parse_entry(buf, len, prefix, e, m, &st)) {
+        if (parse_entry(buf, len, pre, e, m, &st)) {
             free(buf);
             say(log, "BLS: %.30s: %s", e->label,
                 st.skip ? "not for this machine" : st.too_long ? "value too long" : "no linux");
@@ -539,7 +544,7 @@ int bls_read(struct ext4_fs* fs, struct extlinux_config* cfg, bls_log_t log) {
             set_field(e->menu_label, sizeof(e->menu_label), e->label,
                       strnlen(e->label, sizeof(e->menu_label) - 1));
         if (!st.has_dt)
-            find_dtb_dir(fs, prefix, m->version, e);
+            find_dtb_dir(fs, pre, m->version, e);
         count++;
     }
 
