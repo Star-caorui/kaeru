@@ -9,7 +9,8 @@
 #include <stage1/lkloader.h>
 #include <stage1/memory.h>
 
-#define MAX_STAGE2_SIZE 128 * 1024
+// The link checks that stage 2 and its .bss fit (arch/arm/linker.lds.S).
+#define MAX_STAGE2_SIZE CONFIG_STAGE2_MAX_SIZE
 
 static inline void kaeru_stage1(void) {
     int ret = 0;

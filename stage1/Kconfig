@@ -37,6 +37,16 @@ menu "Stage 1 Options"
             On most MediaTek devices this is lk, but some devices may use
             different names like "UBOOT" or "LK".
 
+    config STAGE2_MAX_SIZE
+        hex "Largest stage 2, .bss included"
+        default 0x20000
+        help
+            Stage 1 allocates this much from LK's heap and loads stage 2
+            into it, and stage 2 clears its .bss in the same buffer, past
+            the end of the binary. The link fails when stage 2's image
+            and .bss together are larger. If the allocation fails, LK
+            boots as it would without kaeru.
+
     config INIT_STORAGE_CALLER
         hex "init_storage() caller address"
 

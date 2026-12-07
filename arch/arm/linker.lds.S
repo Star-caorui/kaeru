@@ -44,6 +44,14 @@ SECTIONS
         __bss_end = .;
     }
 
+    /*
+     * Stage 1 loads stage 2 into a CONFIG_STAGE2_MAX_SIZE buffer, and
+     * start.S clears .bss in it, past the end of the binary. Stage 1
+     * itself is far smaller.
+     */
+    ASSERT(__bss_end - ADDR(.text) <= CONFIG_STAGE2_MAX_SIZE,
+           "stage 2 and its .bss do not fit CONFIG_STAGE2_MAX_SIZE")
+
     /DISCARD/ :
     {
         *(.ARM.exidx*)
